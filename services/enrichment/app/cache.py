@@ -13,7 +13,7 @@ CACHE_TTL_SECONDS = int(os.getenv("CACHE_TTL_SECONDS", "3600"))
 REDIS_URL = os.getenv("REDIS_URL") or "redis://{h}:{p}/0".format(
     h=os.getenv("REDIS_HOST", "redis"), p=os.getenv("REDIS_PORT", "6379"))
 PREFIX = "company:"
-REDIS_ENABLED = os.getenv("REDIS_ENABLED", "true").lower() in ("true", "1", "yes")
+REDIS_ENABLED = os.getenv("REDIS_ENABLED", "false").lower() in ("true", "1", "yes")
 
 
 def _default(v):

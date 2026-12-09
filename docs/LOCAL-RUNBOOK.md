@@ -178,17 +178,17 @@ docker compose -f docker-compose.yml -f compose.monitoring.yml down
 
 ## Проверка без доступа к СПАРК и АБС
 
-На пустом стенде можно залить восемь синтетических строк в `company_snapshot` и проверить читающие REST-сервисы. Команды используют дефолтные реквизиты PostgreSQL и стандартные порты. Выполняй их на стенде для фикстуры, пока порты `8000`, `8002`, `8004`, `8005`, `5432` и `6379` свободны.
+На пустом стенде можно залить восемь синтетических строк в `company_snapshot` и проверить читающие REST-сервисы. Команды используют дефолтные реквизиты PostgreSQL и стандартные порты. Выполняй их на стенде для фикстуры, пока порты `8000`, `8002`, `8004`, `8005`, `5432` свободны.
 
 ```powershell
-docker compose -p api-fixture up -d --wait postgres redis
+docker compose -p api-fixture up -d --wait postgres
 $OutputEncoding = [Text.UTF8Encoding]::new($false)
 Get-Content -Raw -Encoding utf8 db/dev/seed_snapshot.sql |
   docker compose -p api-fixture exec -T postgres psql -v ON_ERROR_STOP=1 -U spark -d spark
 docker compose -p api-fixture up -d --build --no-deps client-info group-companies scoring gateway
 ```
 
-Через Gateway проверь карточку `9990000001` и группу. Из четырёх участников этой группы двое — клиенты банка. У `9990000011` фильтр по клиентам банка вернёт пустой список, у `9990000021` нет группы. Карточка при первом запросе на пустом Redis даст `MISS`, при втором — `HIT`. Без запущенной модели скоринг существующего ИНН вернёт `503 SERVICE_UNAVAILABLE` или `504 UPSTREAM_TIMEOUT`, если сработает таймаут. [Фикстура](../db/dev/seed_snapshot.sql)
+Через Gateway проверь карточку `9990000001` и группу. Из четырёх участников этой группы двое — клиенты банка. У `9990000011` фильтр по клиентам банка вернёт пустой список, у `9990000021` нет группы. С настройками из `.env.example` оба запроса карточки вернут `X-Cache: MISS`. Без запущенной модели скоринг существующего ИНН вернёт `503 SERVICE_UNAVAILABLE` или `504 UPSTREAM_TIMEOUT`, если сработает таймаут. [Фикстура](../db/dev/seed_snapshot.sql)
 
 ```powershell
 docker compose -p api-fixture down
@@ -220,6 +220,7 @@ docker exec api-test-redis redis-cli ping
 $env:DATABASE_URL = 'postgresql://spark:spark@127.0.0.1:15432/spark'
 $env:LOADER_TEST_DATABASE_URL = $env:DATABASE_URL
 $env:TEST_DATABASE_URL = $env:DATABASE_URL
+$env:REDIS_ENABLED = 'true'
 $env:REDIS_URL = 'redis://127.0.0.1:16379/0'
 $env:ABS_URL = 'http://127.0.0.1:1/abs'
 $env:TEAM_API_KEY = 'test'
@@ -230,7 +231,7 @@ $env:PYTHONPATH = 'services/enrichment;libs/common'
 go -C services/company-events test ./...
 go -C services/company-events vet ./...
 docker stop api-test-pg api-test-redis
-Remove-Item Env:DATABASE_URL,Env:LOADER_TEST_DATABASE_URL,Env:TEST_DATABASE_URL,Env:REDIS_URL,Env:ABS_URL,Env:TEAM_API_KEY,Env:PYTHONPATH
+Remove-Item Env:DATABASE_URL,Env:LOADER_TEST_DATABASE_URL,Env:TEST_DATABASE_URL,Env:REDIS_ENABLED,Env:REDIS_URL,Env:ABS_URL,Env:TEAM_API_KEY,Env:PYTHONPATH
 ```
 
 `dev.py test` запускает Loader, SCD2, общее преобразование данных, признаки Scoring, проверки Gateway с Client Info и Group Companies. Enrichment запускается отдельной командой pytest. `go test` проверяет пороги и ошибки healthcheck Publisher, а доставку и транзакцию проверяют сценарии на живой Kafka. [CI](../.github/workflows/ci.yml)
@@ -260,7 +261,7 @@ bash scripts/demo.sh
 ### Запуск одного сервиса на хосте
 
 ```powershell
-docker compose up -d postgres redis
+docker compose up -d postgres
 & $py -m pip install -r services/scoring/requirements.txt
 & $py scripts/dev.py local-env
 & $py scripts/dev.py proto

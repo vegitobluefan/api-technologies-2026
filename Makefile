@@ -10,7 +10,7 @@ logs:
 	docker compose logs -f --tail=100
 
 db:
-	docker compose up -d postgres redis
+	docker compose up -d postgres
 
 smoke:
 	bash scripts/smoke.sh

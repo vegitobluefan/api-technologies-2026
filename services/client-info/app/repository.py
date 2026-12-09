@@ -16,7 +16,7 @@ from .config import settings
 
 log = logging.getLogger(__name__)
 
-REDIS_ENABLED = os.getenv("REDIS_ENABLED", "true").lower() in ("true", "1", "yes")
+REDIS_ENABLED = os.getenv("REDIS_ENABLED", "false").lower() in ("true", "1", "yes")
 
 if REDIS_ENABLED:
     cache = redis.Redis.from_url(settings.redis_url, socket_connect_timeout=0.15,

@@ -29,7 +29,7 @@ pip install -r services/<свой-сервис>/requirements.txt
 
 ## Работа над СВОИМ сервисом (без пересборки всего compose)
 ```sh
-make db                                   # поднять только Postgres и Redis
+make db                                   # поднять только Postgres
 python scripts/dev.py local-env           # .env.local: localhost вместо имён контейнеров
 python scripts/dev.py proto               # только Scoring и ML Model: gRPC-заглушки в .gen/
 python scripts/dev.py gateway             # или enrichment | scoring | loader | client-info | group-companies | ml-model
