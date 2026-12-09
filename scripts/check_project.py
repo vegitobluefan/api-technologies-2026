@@ -221,7 +221,10 @@ def check_infrastructure(report, outbox_timeout):
                    "psql -X -v ON_ERROR_STOP=1 -U \"$POSTGRES_USER\" -d \"$POSTGRES_DB\" "
                    "-c 'SELECT count(*) AS snapshot_rows FROM company_snapshot' "
                    "-c 'SELECT count(*) AS pending_events FROM company_outbox WHERE published_at IS NULL'")
-    report.compose("Redis PING", "redis", "redis-cli", "ping", validate=lambda text: text == "PONG")
+    redis_enabled = report.compose("Режим кэша", "client-info", "python", "-c",
+                                   "import os; print(os.getenv('REDIS_ENABLED', 'false').lower())")
+    if redis_enabled in ("true", "1", "yes"):
+        report.compose("Redis PING", "redis", "redis-cli", "ping", validate=lambda text: text == "PONG")
     report.compose("Kafka топики", "kafka", "/opt/kafka/bin/kafka-topics.sh", "--bootstrap-server",
                    "kafka:9092", "--list", validate=lambda text: {"company.changes", "company.audit"}
                    <= set(text.splitlines()))

@@ -13,7 +13,7 @@ docker compose up --build
 
 Compose автоматически поднимает Kafka, создаёт топики и запускает Go-продьюсер. Для запуска в фоне добавьте `-d`. На Windows для копирования можно использовать `Copy-Item .env.example .env`. Для smoke выполните `bash scripts/smoke.sh`. Прогресс загрузки виден на `GET localhost:8003/status`, готовность витрины — на `GET localhost:8001/status`. Для существующего тома порядок применения миграции outbox указан в [инструкции Kafka](services/company-events/README.md#postgresql-outbox).
 
-Gateway публикуется на порту 8000 и принимает Bearer-токен. Остальные порты доступны на `127.0.0.1` для локальной диагностики: Enrichment 8001, Scoring 8002, Loader 8003, Client Info 8004, Group Companies 8005, ML Model 50051, PostgreSQL 5432, Redis 6379 и Kafka 29092. При запуске мониторинга Prometheus доступен на 9090, Grafana на 3000. Для существующего тома примените все отсутствующие миграции по инструкции локального запуска.
+Gateway публикуется на порту 8000 и принимает Bearer-токен. Остальные порты доступны на `127.0.0.1` для локальной диагностики: Enrichment 8001, Scoring 8002, Loader 8003, Client Info 8004, Group Companies 8005, ML Model 50051, PostgreSQL 5432, Redis 6379 и Kafka 29092. Redis по умолчанию выключен. Для запуска с кэшем установите `REDIS_ENABLED=true` в `.env` и выполните `docker compose --profile redis up --build`. При запуске мониторинга Prometheus доступен на 9090, Grafana на 3000. Для существующего тома примените все отсутствующие миграции по инструкции локального запуска.
 
 ## Архитектура
 
