@@ -8,7 +8,7 @@ from xml.sax.saxutils import escape
 
 NS = "urn:apiuniv:verify"
 SOAP = "http://schemas.xmlsoap.org/soap/envelope/"
-INNS = ("9960000001", "9960000002")
+INNS = ("9960000001", "9960000002", "9960000003")
 DATES = ("2026-01-02", "2026-01-03", "2026-01-01", "2026-01-04", "2026-01-05")
 ADDRESSES = ("Initial address", "Changed address", "Stale address", "Redis recovery", "Kafka recovery")
 LOCK = threading.Lock()
@@ -122,6 +122,8 @@ class Handler(BaseHTTPRequestHandler):
                 "GroupId": "fixture-group", "GroupRelation": "PARENT" if index == 0 else "SUBSIDIARY",
                 "ActualDate": DATES[current] + "T00:00:00Z",
             }
+            if index == 2:
+                del values["GroupId"], values["GroupRelation"]
             if index == 0:
                 values.update(OkvedCode="64.19", OkvedName="Fixture activity")
             value = "".join(element(field, data) for field, data in values.items())

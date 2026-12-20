@@ -17,7 +17,8 @@ def actual(inn):
 
 def report(inn, name=None, with_group=True):
     rec = {"INN": inn, "ShortName": name or f"Компания {inn}", "Status": "active",
-           "RegistrationDate": date(2015, 1, 1), "OGRN": "1" + inn, "OKVED": {"Code": "62.01", "Name": "ПО"},
+           "RegistrationDate": date(2015, 1, 1), "OGRN": "102" + inn, "LegalAddress": "Москва",
+           "OKVED": {"Code": "62.01", "Name": "ПО"},
            "ActualDate": actual(inn), "Revision": 1}
     if with_group:
         rec["GroupId"] = "G1"
@@ -128,6 +129,17 @@ class LoaderTests(unittest.TestCase):
     def test_empty_company_list_is_error(self):
         with self.assertRaises(RuntimeError):
             initial_load(FakeClient(inns=[]), DryRunStore())
+
+    def test_mismatched_report_does_not_overwrite_another_company(self):
+        store, client = DryRunStore(), FakeClient()
+        initial_load(client, store)
+        before = store.state["last_sync_at"]
+        client.changed = [INNS[0]]
+        client.get_company_short_report = lambda inn: report(INNS[1], "Wrong company")
+        with self.assertRaises(LoadIncomplete):
+            incremental_load(client, store)
+        self.assertEqual(store.state["last_sync_at"], before)
+        self.assertEqual(store.rows[INNS[1]]["short_name"], f"Компания {INNS[1]}")
 
     def test_auth_failed_aborts(self):
         class Bad(FakeClient):

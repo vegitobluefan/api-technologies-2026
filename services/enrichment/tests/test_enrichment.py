@@ -1,6 +1,7 @@
-"""интеграционные тесты Enrichment, нужны Postgres и Redis из compose
+"""Интеграционные тесты Enrichment требуют выделенных TEST_DATABASE_URL и REDIS_URL.
 тестовые ИНН 997xxxxxxx, чистим до и после, АБС тут подменён
 """
+import asyncio
 import datetime as dt
 import json
 import os
@@ -40,13 +41,15 @@ def test_disabled_cache_skips_redis_and_snapshot_scan(monkeypatch):
 
 @pytest.fixture()
 def db(monkeypatch):
-    try:
-        conn = connect()
-        r = cache.get_redis(); r.ping()
-    except Exception as e:
+    if not os.getenv("TEST_DATABASE_URL") or not os.getenv("REDIS_URL") or not cache.REDIS_ENABLED:
+        message = "Для интеграции нужны TEST_DATABASE_URL, REDIS_ENABLED=true и тестовый REDIS_URL"
         if os.getenv("CI") == "true":
-            raise
-        pytest.skip(f"нет Postgres/Redis: {e}")
+            pytest.fail(message)
+        pytest.skip(message)
+    monkeypatch.setenv("DATABASE_URL", os.environ["TEST_DATABASE_URL"])
+    r = cache.get_redis()
+    r.ping()
+    conn = connect()
 
     def clean():
         with conn.cursor() as cur:
@@ -149,6 +152,36 @@ def test_initial_snapshot_waits_for_missing_abs_flags_and_retries_only_missing(d
     assert json.loads(r.get(f"company:{first_inn}"))["isBankClient"] is True
 
 
+def test_company_added_during_abs_lookup_waits_for_confirmation(db, monkeypatch):
+    conn, redis = db
+    pipeline.rebuild_all(conn)
+    new = _co(N)
+    previous = conn.execute("SELECT max(data_as_of) FROM company_snapshot").fetchone()
+    checked = set()
+
+    def lookup(inns):
+        assert conn.info.transaction_status.name == "IDLE"
+        with connect() as writer:
+            scd2.upsert_company(writer, new, T0)
+        return dict.fromkeys(inns, False)
+
+    monkeypatch.setattr(abs_client, "lookup", lookup)
+    with pytest.raises(RuntimeError, match="без подтверждения АБС"):
+        pipeline.rebuild_all(conn, checked_inns=checked)
+    assert pipeline.state["built"] is False
+    assert conn.execute("SELECT max(data_as_of) FROM company_snapshot").fetchone() == previous
+    assert conn.execute("SELECT 1 FROM company_snapshot WHERE inn = %s", (new["inn"],)).fetchone() is None
+    assert redis.get("company:" + new["inn"]) is None
+
+    def retry(inns):
+        assert inns == [new["inn"]]
+        return {new["inn"]: True}
+
+    monkeypatch.setattr(abs_client, "lookup", retry)
+    pipeline.rebuild_all(conn, checked_inns=checked)
+    assert json.loads(redis.get("company:" + new["inn"]))["isBankClient"] is True
+
+
 def test_abs_retry_on_429_then_ok(monkeypatch):
     monkeypatch.setattr(abs_client.time, "sleep", lambda s: None)
     calls = {"n": 0}
@@ -204,27 +237,32 @@ def test_abs_batches_of_500(monkeypatch):
     assert sizes == [500, 500]
 
 
-def test_history_endpoint(db):
+@pytest.fixture
+def anyio_backend():
+    return "asyncio"
+
+
+@pytest.mark.anyio
+async def test_history_endpoint(db):
     from fastapi import FastAPI
-    from fastapi.testclient import TestClient
     from app.history import router
     from platform_common.errors import install
     conn, _ = db
     scd2.upsert_company(conn, _co(7, legal_address="г. Казань"), T0 + dt.timedelta(hours=1))
     app = FastAPI(); install(app); app.include_router(router)
-    cl = TestClient(app)
-    body = cl.get("/v1/internal/companies/9970000007/history").json()
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+        body = (await client.get("/v1/internal/companies/9970000007/history")).json()
+        r = await client.get("/v1/internal/companies/9979999999/history")
     assert body["versionsCount"] == 2
     assert body["versions"][1]["changedFields"] == [
         {"field": "legal_address", "old": "г. Москва, д. 7", "new": "г. Казань"}]
     assert body["versions"][0]["validTo"] and body["versions"][1]["isCurrent"] is True
-    r = cl.get("/v1/internal/companies/9979999999/history")
     assert r.status_code == 404 and r.json()["code"] == "COMPANY_NOT_FOUND"
     assert r.json()["traceId"] == r.headers["X-Request-Id"]
 
 
-def test_service_builds_and_refreshes_snapshot(db, monkeypatch):
-    from fastapi.testclient import TestClient
+@pytest.mark.anyio
+async def test_service_builds_and_refreshes_snapshot(db, monkeypatch):
     from app.main import app
 
     conn, redis = db
@@ -239,12 +277,12 @@ def test_service_builds_and_refreshes_snapshot(db, monkeypatch):
         )
         conn.commit()
 
-    def wait_until(condition):
+    async def wait_until(condition):
         deadline = time.monotonic() + 5
         while time.monotonic() < deadline:
             if condition():
                 return
-            time.sleep(0.05)
+            await asyncio.sleep(0.05)
         pytest.fail(f"Фоновая сборка не завершилась: {pipeline.state}")
 
     monkeypatch.setattr(pipeline, "POLL_SEC", 0.05)
@@ -254,14 +292,17 @@ def test_service_builds_and_refreshes_snapshot(db, monkeypatch):
     try:
         set_state("initial_done", "false")
         set_state("last_sync_at", T0.isoformat())
-        with TestClient(app) as client:
-            response = client.get("/status")
+        async with app.router.lifespan_context(app), httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://test"
+        ) as client:
+            response = await client.get("/status")
             assert response.status_code == 200 and response.json()["ready"] is False
             assert redis.get(card_key) is None
 
             set_state("initial_done", "true")
-            wait_until(lambda: client.get("/status").json()["ready"])
-            assert client.get("/status").json()["companies"] == N
+            await wait_until(lambda: pipeline.state["built"])
+            status = (await client.get("/status")).json()
+            assert status["ready"] and status["companies"] == N
             assert json.loads(redis.get(card_key))["legalAddress"] == "г. Москва, д. 7"
             built_at = conn.execute(
                 "SELECT built_at FROM company_snapshot WHERE inn = %s", ("9970000007",)
@@ -270,12 +311,12 @@ def test_service_builds_and_refreshes_snapshot(db, monkeypatch):
             later = T0 + dt.timedelta(hours=1)
             scd2.upsert_company(conn, _co(7, legal_address="г. Казань"), later)
             set_state("last_sync_at", later.isoformat())
-            wait_until(lambda: json.loads(redis.get(card_key))["legalAddress"] == "г. Казань")
+            await wait_until(lambda: json.loads(redis.get(card_key))["legalAddress"] == "г. Казань")
             refreshed_at = conn.execute(
                 "SELECT built_at FROM company_snapshot WHERE inn = %s", ("9970000007",)
             ).fetchone()[0]
             assert refreshed_at > built_at
-            assert client.get("/v1/internal/companies/9970000007/history").json()["versionsCount"] == 2
+            assert (await client.get("/v1/internal/companies/9970000007/history")).json()["versionsCount"] == 2
     finally:
         conn.execute("DELETE FROM load_state WHERE key = ANY(%s)", (keys,))
         with conn.cursor() as cur:

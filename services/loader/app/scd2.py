@@ -1,8 +1,9 @@
 """хранилище SCD2, версии компаний в company_versions и справочник групп
 
 контракт для Loader (Данияр)
-upsert_group(conn, group_id, group_name) возвращает bool, вызывать до upsert_company
-upsert_company(conn, company, now) возвращает bool, True значит создали новую версию
+upsert_group(conn, group_id, group_name) возвращает bool для отдельного обновления справочника
+upsert_company(conn, company, now, group_name=...) обновляет группу после проверки даты отчёта
+и возвращает True, если создана новая версия компании
 
 company это словарь, ключи как колонки company_versions (без служебных id, valid_from, valid_to, is_current, attrs_hash, их ставит эта функция)
 now это время начала загрузки, одно и то же на весь прогон (см. docs)
@@ -25,6 +26,7 @@ log = logging.getLogger("scd2")
 SERVICE_COLUMNS = frozenset({"id", "valid_from", "valid_to", "is_current", "attrs_hash"})
 
 _IDENT = re.compile(r"^[a-z_][a-z0-9_]*$")
+_NO_GROUP_UPDATE = object()
 
 
 def _json_default(value):
@@ -101,7 +103,7 @@ class _Tx:
         return False
 
 
-def upsert_company(conn, company: dict, now, *, commit: bool = True) -> bool:
+def upsert_company(conn, company: dict, now, *, commit: bool = True, group_name=_NO_GROUP_UPDATE) -> bool:
     inn = company.get("inn")
     if not inn:
         raise ValueError("company['inn'] обязателен")
@@ -124,13 +126,18 @@ def upsert_company(conn, company: dict, now, *, commit: bool = True) -> bool:
         )
         current = cur.fetchone()
 
+        if current is not None and now < current[2]:
+            log.warning("Пропущен устаревший отчёт по ИНН %s: %s < %s", inn, now, current[2])
+            return False
+
+        # Название может измениться независимо от атрибутов компании.
+        if company.get("group_id") and group_name is not _NO_GROUP_UPDATE:
+            _save_group(cur, company["group_id"], group_name)
+
         if current is not None and current[1] == new_hash:
             return False  # ничего не изменилось
 
         if current is not None:
-            if now < current[2]:
-                log.warning("Пропущен устаревший отчёт по ИНН %s: %s < %s", inn, now, current[2])
-                return False
             # сначала закрываем старую, потом вставляем новую (иначе ux_company_current)
             cur.execute(
                 "UPDATE company_versions SET valid_to = %s, is_current = false WHERE id = %s",
@@ -151,17 +158,22 @@ def upsert_company(conn, company: dict, now, *, commit: bool = True) -> bool:
     return True
 
 
+def _save_group(cur, group_id, group_name) -> bool:
+    # Если запрос группы не вернул имя, сохраняем последнее известное.
+    cur.execute(
+        "INSERT INTO company_groups (group_id, group_name) VALUES (%s, %s) "
+        "ON CONFLICT (group_id) DO UPDATE SET group_name = EXCLUDED.group_name, updated_at = now() "
+        "WHERE EXCLUDED.group_name IS NOT NULL AND company_groups.group_name IS DISTINCT FROM EXCLUDED.group_name "
+        "RETURNING group_id",
+        (group_id, group_name),
+    )
+    return cur.fetchone() is not None
+
+
 def upsert_group(conn, group_id, group_name, *, commit: bool = True) -> bool:
     """обычный upsert, название группы не версионируем (просто перезаписываем)
     возвращаем True если строку создали или название поменялось"""
     if not group_id:
         raise ValueError("group_id обязателен")
     with _Tx(conn, commit) as cur:
-        cur.execute(
-            "INSERT INTO company_groups (group_id, group_name) VALUES (%s, %s) "
-            "ON CONFLICT (group_id) DO UPDATE SET group_name = EXCLUDED.group_name "
-            "WHERE company_groups.group_name IS DISTINCT FROM EXCLUDED.group_name "
-            "RETURNING group_id",
-            (group_id, group_name),
-        )
-        return cur.fetchone() is not None
+        return _save_group(cur, group_id, group_name)

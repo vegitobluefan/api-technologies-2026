@@ -270,10 +270,22 @@ class SparkClient:
             raise SparkUnavailable(f"{op}: получено {len(items_all)} записей из {expected_total}")
         return items_all
 
+    @staticmethod
+    def _unique_inns(op: str, items: list) -> list[str]:
+        # Total считает записи, в том числе повреждённые. Пропуск такой записи
+        # позволил бы завершить загрузку и сдвинуть курсор мимо изменения.
+        inns = {}
+        for index, item in enumerate(items, 1):
+            inn = spark_parse.inn_of(item)
+            if not spark_parse.is_company_inn(inn):
+                raise SparkUnavailable(f"{op}: запись {index} без корректного ИНН")
+            inns[inn] = None
+        return list(inns)
+
     def get_all_inns(self, max_pages: int = 1000) -> list[str]:
         """Все ИНН компаний из GetCompanyList (все страницы)."""
         items = self._collect_pages(OP_LIST, max_pages=max_pages)
-        inns = list(dict.fromkeys(i for i in map(spark_parse.inn_of, items) if i))
+        inns = self._unique_inns(OP_LIST, items)
         log.info("список компаний: %d ИНН", len(inns))
         return inns
 
@@ -286,4 +298,4 @@ class SparkClient:
     def get_changed_companies(self, since: datetime) -> list[str]:
         """ИНН компаний, изменившихся с момента since (все страницы; у одной компании может быть несколько изменений)."""
         items = self._collect_pages(OP_CHANGED, {P_SINCE: since})
-        return list(dict.fromkeys(i for i in map(spark_parse.inn_of, items) if i))
+        return self._unique_inns(OP_CHANGED, items)

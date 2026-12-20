@@ -17,7 +17,7 @@ from .spark_errors import MappingError
 
 # по этим ключам узнаём саму запись компании (общий "Status" или "Name" в обёртке запись не определяют)
 IDENTITY_KEYS = ("Inn", "Ogrn", "ShortName", "FullName")
-REQUIRED_FIELDS = ("short_name", "status", "registration_date")
+REQUIRED_FIELDS = ("inn", "ogrn", "short_name", "status", "registration_date", "legal_address")
 
 
 def _norm(key) -> str:
@@ -84,9 +84,9 @@ def inn_of(item):
     return str(value).strip() if value not in (None, "") else None
 
 
-def _is_inn(value) -> bool:
+def is_company_inn(value) -> bool:
     s = str(value or "").strip()
-    return s.isdigit() and len(s) in (10, 12)
+    return s.isascii() and s.isdigit() and len(s) == 10
 
 
 def find_list(obj) -> list:
@@ -102,7 +102,7 @@ def find_list(obj) -> list:
     for items in _lists(obj):
         if first is None:
             first = items
-        if any(_is_inn(inn_of(i)) for i in items):
+        if any(is_company_inn(inn_of(i)) for i in items):
             return items
     return first or []
 
@@ -195,6 +195,8 @@ def to_company_row(report, group=None, inn=None) -> dict:
     relation = pick(g, "Relation", "Role", "GroupRelation")
     if relation is None and group and row_inn:
         relation = _relation_in_members(group, row_inn)
+    if relation is None:
+        relation = pick(r, "GroupRelation")
 
     return {
         "inn": row_inn,
@@ -219,6 +221,13 @@ def check_row(row: dict, report=None) -> None:
     if missing:
         keys = list(report)[:15] if isinstance(report, dict) else type(report).__name__
         raise MappingError(f"ИНН {row.get('inn')}: в ответе СПАРК нет {missing}; верхние ключи отчёта: {keys}")
+    if not is_company_inn(row["inn"]):
+        raise MappingError("ИНН юридического лица должен содержать 10 цифр")
+    ogrn = row["ogrn"]
+    if len(ogrn) != 13 or not ogrn.isascii() or not ogrn.isdigit():
+        raise MappingError(f"ИНН {row['inn']}: ОГРН должен содержать 13 цифр")
+    if row["status"] not in ("ACTIVE", "LIQUIDATING", "LIQUIDATED"):
+        raise MappingError(f"ИНН {row['inn']}: неизвестный статус компании")
 
 
 def group_name_of(group):

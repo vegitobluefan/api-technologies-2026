@@ -137,7 +137,7 @@ class SoapClientTests(unittest.TestCase):
 
     def test_retry_after_survives_the_course_mock_soap_fault_status(self):
         response = mock.Mock(status_code=500, headers={"Retry-After": "5"})
-        transport = sc._Transport.__new__(sc._Transport)
+        transport = sc._Transport()
         with mock.patch.object(sc.Transport, "post", return_value=response, create=True):
             with self.assertRaises(sc.RetryLater) as caught:
                 transport.post("http://spark/ws", b"", {})
@@ -223,6 +223,20 @@ class SoapClientTests(unittest.TestCase):
         ]
         with self.assertRaises(SparkUnavailable):
             self.client.get_all_inns()
+
+    def test_list_rejects_invalid_inn_even_when_total_matches(self):
+        self.fake.script["GetCompanyList"] = [self.page("7700000001", "bad", total=2)]
+        with self.assertRaises(SparkUnavailable):
+            self.client.get_all_inns()
+
+    def test_missing_inn_does_not_advance_cursor(self):
+        since = datetime(2026, 11, 10, tzinfo=timezone.utc).isoformat()
+        store = DryRunStore()
+        store.set_state("last_sync_at", since)
+        self.fake.script["GetChangedCompanies"] = [self.changes((None, "address"), total=1)]
+        with self.assertRaises(SparkUnavailable):
+            incremental_load(self.client, store)
+        self.assertEqual(store.get_state("last_sync_at"), since)
 
     def test_list_rejects_exhausted_page_limit(self):
         self.fake.script["GetCompanyList"] = [self.page("7700000001")]

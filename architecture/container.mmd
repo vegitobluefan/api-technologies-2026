@@ -16,15 +16,15 @@ flowchart LR
         loader["Loader · Python<br/>Первичная загрузка и дельты"]
         enrichment["Enrichment · Python<br/>Актуальная витрина"]
         db[("PostgreSQL<br/>SCD2, актуальный срез, outbox")]
-        cache[("Redis<br/>Кэш карточек")]
+        cache[("Redis · опционально<br/>Кэш карточек")]
         publisher["Outbox Publisher · Go"]
         changes[["Kafka · company.changes"]]
-        processor["Audit Processor · Go<br/>Результат и оффсет в одной транзакции Kafka"]
+        processor["Audit Processor · Go · ручной запуск<br/>Результат и оффсет в одной транзакции Kafka"]
         audit[["Kafka · company.audit"]]
 
         gateway -->|REST| client & groups & scoring
         client -->|Чтение и заполнение| cache
-        client -->|При промахе кэша| db
+        client -->|Карточка или проверка версии| db
         groups & scoring -->|SQL| db
         scoring -->|gRPC| model
         loader -->|История и outbox| db

@@ -5,9 +5,9 @@ REST-контракты сервисов находятся в `contracts/`. Д�
 ## Кто с кем говорит
 ```
 Loader --SOAP--> СПАРК(мок)         Loader --пишет--> Postgres (company_versions, company_groups, load_state)
-Enrichment --REST--> /abs (мок)     Enrichment --пишет--> Postgres (bank_clients, company_snapshot) и Redis
+Enrichment --REST--> /abs (мок)     Enrichment --пишет--> Postgres (bank_clients, company_snapshot) и опционально Redis
 Gateway --REST--> Client Info | Group Companies | Scoring
-Client Info --читает--> Redis, затем Postgres (company_snapshot)
+Client Info --читает--> Postgres (company_snapshot), опционально Redis
 Group Companies, Scoring --читают--> Postgres (company_snapshot)
 Scoring --gRPC--> ML Model
 Postgres (outbox) --> Go Publisher --> Kafka company.changes --> Go Processor --> Kafka company.audit
@@ -23,6 +23,7 @@ Postgres (outbox) --> Go Publisher --> Kafka company.changes --> Go Processor --
 `load_state`: `initial_done` (`true` после первичной загрузки; по нему ждут Enrichment и demo.sh), `initial_loaded_at`, `last_sync_at` (время НАЧАЛА последнего успешного запроса GetChangedCompanies).
 
 ## Redis
+По умолчанию отключён. Без кэша оба запроса возвращают `X-Cache: MISS`. При включении даже для `HIT` Client Info сверяет `_snapshotVersion` с `data_as_of` в PostgreSQL. Внутреннее поле версии в HTTP-ответ не попадает.
 - `company:{inn}` — готовый JSON в формате `CompanyInfo` (его строит `platform_common.mapping.to_company_info`), TTL = `CACHE_TTL_SECONDS`. Кладёт Enrichment, читает и дозаполняет при промахе Client Info.
 
 ## Внутренние REST (те же пути, что в контрактах Gateway)
@@ -33,7 +34,7 @@ Postgres (outbox) --> Go Publisher --> Kafka company.changes --> Go Processor --
 
 ## Ошибки и X-Request-Id
 Формат `{code, message, traceId, details?}`; коды: `INVALID_REQUEST` (400), `UNAUTHORIZED` (401), `COMPANY_NOT_FOUND` (404), `INTERNAL_ERROR` (500), `SERVICE_UNAVAILABLE` (503), `UPSTREAM_TIMEOUT` (504).
-`X-Request-Id` берём из запроса или генерируем и передаём вниз. Всё это даёт `platform_common.errors.install(app)`.
+`X-Request-Id` берём из запроса или генерируем и передаём по HTTP между Gateway и REST-сервисами. Вызов модели использует отдельный gRPC-контракт. Всё это даёт `platform_common.errors.install(app)`.
 Gateway передаёт `X-Cache` из Client Info. В ответе группы `relation` может быть `null`, когда роль не пришла из СПАРК.
 
 ## gRPC (`proto/scoring.proto`)

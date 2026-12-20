@@ -5,7 +5,8 @@ from datetime import date
 from app import spark_parse as p
 from app.spark_errors import MappingError
 
-REPORT = {"Inn": "7700000001", "ShortName": "ООО А", "Status": "ACTIVE", "RegistrationDate": "2012-03-15"}
+REPORT = {"Inn": "7700000001", "ShortName": "ООО А", "Status": "ACTIVE", "RegistrationDate": "2012-03-15",
+          "Ogrn": "1027700000001", "LegalAddress": "Москва"}
 
 
 class HardeningTests(unittest.TestCase):
@@ -33,6 +34,12 @@ class HardeningTests(unittest.TestCase):
     def test_check_row_passes_good_row(self):
         p.check_row(p.to_company_row(REPORT, None))
 
+    def test_check_row_rejects_fields_incompatible_with_company_card(self):
+        for field, value in (("Inn", "123456789012"), ("Ogrn", None), ("Ogrn", "123456789012X"),
+                             ("LegalAddress", "   "), ("Status", "UNKNOWN")):
+            with self.subTest(field=field, value=value), self.assertRaises(MappingError):
+                p.check_row(p.to_company_row({**REPORT, field: value}))
+
     def test_find_list_prefers_list_with_inns(self):
         resp = {"Warnings": [], "Tags": ["a", "b"], "Companies": {"Company": [{"Inn": "7700000001"}]}}
         self.assertEqual(p.find_list(resp), [{"Inn": "7700000001"}])
@@ -57,6 +64,14 @@ class HardeningTests(unittest.TestCase):
     def test_relation_on_group_level_wins(self):
         group = {"GroupId": "G1", "Relation": "affiliate", "Members": [{"Inn": "7700000001", "Relation": "parent"}]}
         self.assertEqual(p.to_company_row(REPORT, group)["group_relation"], "AFFILIATE")
+
+    def test_short_report_relation_is_used_when_group_has_no_role(self):
+        report = {**REPORT, "GroupId": "G1", "GroupRelation": "parent"}
+        group = {"GroupId": "G1", "GroupName": "Группа"}
+        self.assertEqual(p.to_company_row(report, group)["group_relation"], "PARENT")
+        self.assertEqual(p.to_company_row(report, None)["group_relation"], "PARENT")
+        group["Members"] = [{"INN": REPORT["Inn"], "Role": "subsidiary"}]
+        self.assertEqual(p.to_company_row(report, group)["group_relation"], "SUBSIDIARY")
 
     def test_no_group_variants(self):
         for group in (None, {}, {"Group": None}, {"GroupId": ""}):

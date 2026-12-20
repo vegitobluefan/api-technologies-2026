@@ -2,13 +2,15 @@
 
 колонки среза читаем из information_schema, то есть неважно какие бизнес-колонки добавили в 001/002
 group_name берём из company_groups
-is_bank_client берём из bank_clients (нет записи, значит false)
+is_bank_client берём из bank_clients только после подтверждения АБС
 data_as_of это время сборки (параметр)
 built_at это время выполнения SQL пересборки
 остальные колонки берём из текущей версии company_versions, если такая колонка там есть
 колонка среза без источника это ошибка с понятным текстом (значит схема разошлась)
 """
 import logging
+
+from .store import pg
 
 log = logging.getLogger("enrichment.snapshot")
 
@@ -34,7 +36,9 @@ def build_sql(snapshot_cols, version_cols):
         elif col == "group_name":
             select.append(f'g."{GROUP_NAME_COL}"')
         elif col == "is_bank_client":
-            select.append(f'COALESCE(b."{BANK_FLAG_COL}", false)')
+            # Новый ИНН мог появиться за время обращения к АБС. LEFT JOIN
+            # и NOT NULL витрины не позволят молча записать ему false.
+            select.append(f'b."{BANK_FLAG_COL}"')
         elif col in version_cols:
             select.append(f'v."{col}"')
         else:
@@ -60,7 +64,13 @@ def rebuild_snapshot(conn, as_of) -> int:
         snap, ver = _cols(cur, "company_snapshot"), set(_cols(cur, "company_versions"))
         sql = build_sql(snap, ver)
         params = [as_of] if "data_as_of" in snap else []
-        cur.execute(sql, params)
+        try:
+            cur.execute(sql, params)
+        except pg.errors.NotNullViolation as exc:
+            conn.rollback()
+            if exc.diag.table_name == "company_snapshot" and exc.diag.column_name == BANK_FLAG_COL:
+                raise RuntimeError("В витрине появился ИНН без подтверждения АБС, требуется повтор") from None
+            raise
         cur.execute("SELECT count(*) FROM company_snapshot")
         total = cur.fetchone()[0]
     conn.commit()

@@ -72,7 +72,7 @@ if (-not (Test-Path .env)) { Copy-Item .env.example .env }
 
 ### 2. Поднять контейнеры
 
-На пустом томе PostgreSQL автоматически применит `001_init.sql` и `002_company_outbox.sql`. Если том уже существует, проверь наличие outbox перед запуском Loader и Publisher.
+На пустом томе PostgreSQL автоматически применит `001_init.sql`, `002_company_outbox.sql` и `003_scd2_interval.sql`. Если том уже существует, проверь наличие outbox перед запуском Loader и Publisher.
 
 ```powershell
 docker compose up -d --wait postgres
@@ -205,7 +205,7 @@ docker compose -p api-fixture down
 ```powershell
 python -m venv .venv
 $py = '.\.venv\Scripts\python.exe'
-& $py -m pip install -r services/loader/requirements.txt -r services/enrichment/requirements.txt -r services/gateway/requirements.txt -r services/group-companies/requirements.txt -r services/client-info/requirements.txt pytest ruff==0.15.12
+& $py -m pip install -r services/loader/requirements.txt -r services/enrichment/requirements.txt -r services/gateway/requirements.txt -r services/group-companies/requirements.txt -r services/client-info/requirements.txt pytest PyYAML ruff==0.15.12
 
 $migrations = (Resolve-Path db/migrations).Path
 docker run -d --rm --name api-test-pg -p 127.0.0.1:15432:5432 -e POSTGRES_USER=spark -e POSTGRES_PASSWORD=spark -e POSTGRES_DB=spark --mount "type=bind,source=$migrations,target=/docker-entrypoint-initdb.d,readonly" postgres:16

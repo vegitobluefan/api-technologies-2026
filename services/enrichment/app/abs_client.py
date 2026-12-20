@@ -96,7 +96,7 @@ def _post_batch(client: httpx.Client, inns: list[str]) -> dict[str, bool] | None
             time.sleep(wait)
             continue
         if resp.status_code in (401, 404):
-            log.error("АБС %s: проверьте ABS_API_KEY / путь. Пачка пропущена.", resp.status_code)
+            log.error("АБС %s: проверьте TEAM_API_KEY / путь. Пачка пропущена.", resp.status_code)
             return None
         log.error("АБС неожиданный статус %s: %.200s", resp.status_code, resp.text)
         return None

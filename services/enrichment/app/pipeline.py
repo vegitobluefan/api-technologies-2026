@@ -40,6 +40,8 @@ def refresh_bank_clients(conn, checked_inns: set[str]) -> None:
     with conn.cursor() as cur:
         cur.execute("SELECT DISTINCT inn FROM company_versions WHERE is_current")
         pending = {inn for (inn,) in cur.fetchall()} - checked_inns
+    # Не держим транзакцию открытой во время HTTP-запросов и повторов АБС.
+    conn.commit()
     if not pending:
         return
 

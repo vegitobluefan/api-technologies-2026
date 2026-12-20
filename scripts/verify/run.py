@@ -5,6 +5,7 @@ import json
 import math
 import os
 from pathlib import Path
+import shutil
 import socket
 import subprocess
 import sys
@@ -16,26 +17,33 @@ from urllib.request import ProxyHandler, Request, build_opener
 
 ROOT = Path(__file__).resolve().parents[2]
 VERIFY = Path(__file__).resolve().parent
-PROJECT = "apiuniv-verify"
+OFFSET = int(os.getenv("VERIFY_PORT_OFFSET", "0"))
+if not 0 <= OFFSET <= 26000:
+    sys.exit("VERIFY_PORT_OFFSET должен быть в диапазоне 0–26000")
+PROJECT = "apiuniv-verify" + (f"-{OFFSET}" if OFFSET else "")
 REPORTS = ROOT / "reports"
-FIRST, SECOND = "9960000001", "9960000002"
+FIRST, SECOND, THIRD = "9960000001", "9960000002", "9960000003"
 ENV_FILE = VERIFY / "fixture.env"
 CONFIG = dict(line.split("=", 1) for line in ENV_FILE.read_text(encoding="utf-8").splitlines()
               if line and not line.startswith("#"))
-PORTS = {service: int(CONFIG[key]) for service, key in {
+PORT_KEYS = {
     "gateway": "GATEWAY_HOST_PORT", "enrichment": "ENRICHMENT_HOST_PORT", "scoring": "SCORING_HOST_PORT",
     "loader": "LOADER_HOST_PORT", "client-info": "CLIENT_INFO_HOST_PORT", "group-companies": "GROUP_COMPANIES_HOST_PORT",
     "ml-model": "MODEL_HOST_PORT", "postgres": "POSTGRES_PORT", "redis": "REDIS_PORT",
     "kafka": "KAFKA_HOST_PORT", "fixture": "VERIFY_FIXTURE_PORT",
-}.items()}
+}
+for key in PORT_KEYS.values():
+    CONFIG[key] = str(int(CONFIG[key]) + OFFSET)
+PORTS = {service: int(CONFIG[key]) for service, key in PORT_KEYS.items()}
 DOCKER_ENV = {key: value for key, value in os.environ.items()
               if not key.upper().startswith("COMPOSE_") and key.upper() not in CONFIG}
 DOCKER_ENV.update(CONFIG)
-DOCKER = ["docker", "compose", "-p", PROJECT, "--env-file", str(ENV_FILE), "--profile", "redis",
-          "-f", "docker-compose.yml", "-f", str(VERIFY / "compose.fixture.yml")]
+BASE_COMPOSE = ["docker", "compose", "-p", PROJECT, "--env-file", str(ENV_FILE),
+                "-f", "docker-compose.yml", "-f", str(VERIFY / "compose.fixture.yml")]
+DOCKER = [*BASE_COMPOSE, "--profile", "redis"]
 HTTP = build_opener(ProxyHandler({}))
 TOKEN = CONFIG["GATEWAY_TOKEN"]
-TEST_DEPS = ("pytest", "ruff", "zeep", "psycopg", "redis", "httpx", "prometheus_client")
+TEST_DEPS = ("pytest", "ruff", "zeep", "psycopg", "redis", "httpx", "prometheus_client", "yaml", "pydantic_settings", "fastapi")
 TEST_REQUIREMENTS = ("loader", "enrichment", "gateway", "client-info", "group-companies")
 
 
@@ -109,7 +117,7 @@ def test_python():
     if not python.is_file():
         command(sys.executable, "-m", "venv", str(home))
     args = [arg for service in TEST_REQUIREMENTS for arg in ("-r", f"services/{service}/requirements.txt")]
-    command(str(python), "-m", "pip", "install", *args, "pytest", "ruff==0.15.12", timeout=300)
+    command(str(python), "-m", "pip", "install", *args, "pytest", "PyYAML", "ruff==0.15.12", timeout=300)
     return str(python)
 
 
@@ -152,13 +160,15 @@ def model_info():
     return response.stdout.strip()
 
 
-def ready():
-    wait("Loader закончил загрузку двух компаний", lambda: (
+def ready(redis_enabled=True):
+    wait("Loader закончил загрузку трёх компаний", lambda: (
         (body := http("loader", "/status")[0])["initial_done"]
-        and body["companies"] == 2 and not body["last_error"]), timeout=120)
-    wait("Витрина и Redis готовы", lambda: (
+        and body["companies"] == 3 and not body["last_error"]), timeout=120)
+    wait(f"Витрина готова, redis_enabled={redis_enabled}", lambda: (
         (body := http("enrichment", "/status")[0])["ready"]
-        and body["companies"] == 2 and body["bank_clients"] == 1 and body["redis_keys"] == 2), timeout=120)
+        and body["redis_enabled"] is redis_enabled
+        and body["companies"] == 3 and body["bank_clients"] == 1
+        and body["redis_keys"] == (3 if redis_enabled else None)), timeout=120)
     wait("ML Model gRPC GetInfo", model_info)
     wait("Publisher: PostgreSQL, outbox, Kafka", lambda: (
         execute("event-publisher", "/publisher", "-healthcheck", capture=True, check=False).returncode == 0))
@@ -168,6 +178,31 @@ def ready():
 
 def teardown():
     compose("down", "--volumes", "--remove-orphans", timeout=120)
+
+
+def check_http():
+    command(sys.executable, "-X", "utf8", "scripts/check_project.py", "--http-only", "--inn", FIRST,
+            "--log", str(REPORTS / f"{PROJECT}.log"), env=DOCKER_ENV)
+
+
+def without_redis():
+    teardown()
+    env = {**DOCKER_ENV, "REDIS_ENABLED": "false"}
+    command(*BASE_COMPOSE, "up", "-d", "--build", "--wait", "--wait-timeout", "150", env=env, timeout=600)
+    services = compose("ps", "--all", "--services", capture=True).stdout.splitlines()
+    ensure("redis" not in services, "Запущен лишний контейнер Redis")
+    ready(redis_enabled=False)
+    check_http()
+    first, headers = card()
+    second, repeat = card()
+    ensure(first == second and headers["X-Cache"] == repeat["X-Cache"] == "MISS",
+           "Без Redis ожидаются одинаковые карточки и два MISS")
+    sync = change(1)
+    wait_marker(sync)
+    updated, headers = card()
+    ensure(updated["legalAddress"] == "Changed address" and headers["X-Cache"] == "MISS",
+           "Без Redis карточка должна обновиться после синхронизации")
+    print("PASS без Redis: два MISS, синхронизация и свежая карточка", flush=True)
 
 
 def up():
@@ -190,7 +225,8 @@ def lint_unit():
     command("go", "-C", "services/company-events", "vet", "./...")
     command("go", "-C", "services/company-events", "test", "./...")
     env = app_test_env()
-    cases = [("libs/common", "test*.py"), ("services/scoring", "test*.py"),
+    env["REDIS_ENABLED"] = "false"
+    cases = [("scripts", "test*.py"), ("libs/common", "test*.py"), ("services/scoring", "test*.py"),
              ("services/client-info", "test*.py"), ("services/group-companies", "test*.py")]
     cases += [("services/loader", pattern) for pattern in
               ("test_loader.py", "test_metrics.py", "test_soap_client.py", "test_spark_parse*.py")]
@@ -280,6 +316,7 @@ def verify_old_volume():
 def e2e():
     if sql("SELECT count(*) FROM company_outbox WHERE inn = '9960000001'") != "0":
         up()
+    check_http()
     path = f"/v1/companies/{FIRST}"
     for token in (None, "invalid-fixture-token"):
         body, headers = http("gateway", path, token=token, status=401)
@@ -288,6 +325,11 @@ def e2e():
     group = http("gateway", path + "/group", token=TOKEN)[0]
     filtered = http("gateway", path + "/group?onlyBankClients=true", token=TOKEN)[0]
     ensure(group["totalMembers"] == 2 and [m["inn"] for m in filtered["members"]] == [SECOND], "Группа или фильтр")
+    ensure({m["inn"]: m["relation"] for m in group["members"]} == {FIRST: "PARENT", SECOND: "SUBSIDIARY"},
+           "Потеряны роли компаний из SOAP-отчёта")
+    single = http("gateway", f"/v1/companies/{THIRD}/group", token=TOKEN)[0]
+    ensure(single["groupId"] is None and single["members"] == [] and single["totalMembers"] == 0,
+           "У компании без группы не должно быть участников")
     ensure(card(SECOND)[0]["mainActivity"] == {"code": None, "name": None}, "REST для отсутствующего ОКВЭД")
     score = http("gateway", f"/v1/companies/{SECOND}/scoring", token=TOKEN)[0]["probability"]
     ensure(0 <= score <= 1, "Некорректная вероятность")
@@ -386,7 +428,40 @@ def chaos():
     ready()
 
 
-STEPS = {"00_preflight": preflight, "10_up": up, "20_lint_unit": lint_unit, "30_integration": integration,
+def demo():
+    """Run the course demo against the known history left by 99_run_all."""
+    bash = shutil.which("bash")
+    if os.name == "nt":
+        git = shutil.which("git")
+        git_bash = Path(git).resolve().parents[1] / "bin/bash.exe" if git else None
+        if git_bash and git_bash.is_file():
+            bash = str(git_bash)
+    ensure(bash, "Для 60_demo нужен Bash (в Windows установи Git for Windows)")
+    # Не используем фактические границы из API как эталон для той же проверки.
+    days = ["2026-01-02", "2026-01-03", "2026-01-04", "2026-01-05"]
+    starts = [day + "T00:00:00Z" for day in days]
+    versions = [{"valid_from": start, "valid_to": end}
+                for start, end in zip(starts, starts[1:] + [None])]
+    REPORTS.mkdir(exist_ok=True)
+    expected = REPORTS / f"{PROJECT}-history.json"
+    expected.write_text(json.dumps({"inn": FIRST, "versions": versions}), encoding="utf-8")
+    output = REPORTS / f"{PROJECT}-demo.json"
+    env = {**os.environ, "GATEWAY_TOKEN": TOKEN, "DEMO_PYTHON": Path(sys.executable).as_posix(),
+           "DEMO_EXPECTED_SPARK": "", "DEMO_EXPECTED_HISTORY": expected.as_posix(),
+           "DEMO_EXPECTED_NEW_VERSIONS": "3", "DEMO_EXPECTED_COMPANIES": "3",
+           "DEMO_EXPECTED_GROUPS": "1", "DEMO_EXPECTED_BANK_CLIENTS": "1",
+           "DEMO_GROUP_INN": FIRST, "DEMO_COMPANY_INN": FIRST, "DEMO_UNKNOWN_INN": "0000000000",
+           "DEMO_SCORING_INNS": " ".join((FIRST, SECOND, THIRD)), "DEMO_OUTPUT": output.as_posix()}
+    for key, service in (("GW", "gateway"), ("ENRICH", "enrichment"), ("LOADER", "loader")):
+        env[key] = f"http://127.0.0.1:{PORTS[service]}"
+    http("fixture", "/health")
+    ensure(http("loader", "/status")[0].get("versions") == 6, "Сначала выполни 99_run_all")
+    command(bash, "scripts/demo.sh", "--acceptance", env=env, timeout=240)
+    print(f"PASS {output}", flush=True)
+
+
+STEPS = {"00_preflight": preflight, "05_no_redis": without_redis, "10_up": up,
+         "20_lint_unit": lint_unit, "30_integration": integration,
          "40_e2e": e2e, "50_chaos": chaos}
 
 
@@ -414,12 +489,14 @@ def run_all():
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("step", choices=[*STEPS, "99_run_all", "teardown"])
+    parser.add_argument("step", choices=[*STEPS, "60_demo", "99_run_all", "teardown"])
     args = parser.parse_args()
     try:
         if args.step == "99_run_all":
             return run_all()
-        if args.step == "teardown":
+        if args.step == "60_demo":
+            demo()
+        elif args.step == "teardown":
             teardown()
         else:
             STEPS[args.step]()

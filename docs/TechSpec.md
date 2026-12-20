@@ -623,7 +623,7 @@ curl -H "Authorization: Bearer change-me" "localhost:8000/v1/companies/999000002
    docker compose up -d --build
    ```
 
-   Все контейнеры `healthy`, первичная загрузка закончилась без ручных шагов.
+   Долгоживущие сервисы с healthcheck имеют статус `healthy`. Инициализатор `kafka-topics` завершился с кодом 0. Первичная загрузка закончилась без ручных шагов.
 
 2. Сценарий проверки:
 
@@ -645,7 +645,7 @@ curl -H "Authorization: Bearer change-me" "localhost:8000/v1/companies/999000002
 7. В репозитории нет `.env`, ключей и `.dill`. Проверка:
 
    ```sh
-   git ls-files | grep -E "\.env$|\.dill$"
+   git ls-files | grep -E '(^|/)\.env$|\.dill$'
    git log --all -S"текст-ключа" --oneline
    ```
 

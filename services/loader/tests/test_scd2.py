@@ -1,7 +1,5 @@
-"""тесты SCD2 против Postgres из compose
-запускать так: docker compose up -d postgres  &&  python scripts/dev.py test
-берём DSN из TEST_DATABASE_URL или DATABASE_URL, по умолчанию localhost:5432 spark/spark/spark
-тестовые ИНН начинаются с 998, чистим до и после каждого теста
+"""Тесты SCD2 работают только с явно заданной тестовой БД с применёнными миграциями.
+Тестовые ИНН начинаются с 998, чистим до и после каждого теста.
 """
 import datetime as dt
 import os
@@ -15,11 +13,7 @@ except ImportError:  # pragma: no cover
 
 from app import scd2
 
-DSN = (
-    os.getenv("TEST_DATABASE_URL")
-    or os.getenv("DATABASE_URL")
-    or "postgresql://spark:spark@localhost:5432/spark"
-)
+DSN = os.getenv("TEST_DATABASE_URL") or os.getenv("LOADER_TEST_DATABASE_URL")
 T0 = dt.datetime(2026, 11, 8, 6, 0, tzinfo=dt.timezone.utc)
 T1 = T0 + dt.timedelta(hours=1)
 
@@ -53,22 +47,9 @@ def _versions(conn, inn):
         return cur.fetchall()
 
 
+@unittest.skipUnless(DSN, "TEST_DATABASE_URL or LOADER_TEST_DATABASE_URL is required")
 class Scd2Tests(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        try:
-            c = pg.connect(DSN)
-            c.close()
-            cls.pg_available = True
-        except Exception as e:
-            if os.getenv("TEST_DATABASE_URL"):
-                raise
-            cls.pg_available = False
-            cls.pg_error = e
-
     def setUp(self):
-        if not self.pg_available:
-            self.skipTest(f"Postgres недоступен: {self.pg_error}")
         self.conn = pg.connect(DSN)
         _clean(self.conn)
 

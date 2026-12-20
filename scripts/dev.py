@@ -15,7 +15,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 PORTS = {"gateway": 8000, "enrichment": 8001, "scoring": 8002, "loader": 8003,
          "client-info": 8004, "group-companies": 8005}
-TESTS = [("libs/common/tests", "libs/common"), ("services/scoring/tests", "services/scoring"),
+TESTS = [("scripts/tests", "scripts"), ("libs/common/tests", "libs/common"), ("services/scoring/tests", "services/scoring"),
          ("services/loader/tests", "services/loader"),
          ("services/group-companies/tests", "services/group-companies")]
 

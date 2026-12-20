@@ -37,9 +37,7 @@ class PgStore:
         """Одна транзакция: группа + компания. True, если появилась новая версия (решает scd2)."""
         from . import db, scd2
         with db.connect() as conn:
-            if row.get("group_id"):
-                scd2.upsert_group(conn, row["group_id"], group_name, commit=False)
-            return scd2.upsert_company(conn, row, now, commit=False)
+            return scd2.upsert_company(conn, row, now, group_name=group_name, commit=False)
 
 
 class DryRunStore:

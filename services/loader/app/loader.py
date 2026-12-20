@@ -19,7 +19,7 @@ from datetime import datetime, timezone
 
 from . import spark_parse
 from .metrics import COMPANIES, COMPANY_DURATION, observe_run
-from .spark_errors import AuthFailed, LoadIncomplete, SkipCompany
+from .spark_errors import AuthFailed, LoadIncomplete, MappingError, SkipCompany
 from .store import PgStore
 
 log = logging.getLogger("loader")
@@ -60,6 +60,8 @@ def fetch_row(client, inn: str):
         except SkipCompany:
             group = None                   # отчёт про группу знает, а группа нет: компанию всё равно не теряем
     row = spark_parse.to_company_row(report, group, inn)
+    if row["inn"] != inn:
+        raise MappingError(f"СПАРК вернул отчёт по другому ИНН вместо {inn}")
     spark_parse.check_row(row, report)
     return row, spark_parse.group_name_of(group), spark_parse.actual_date_of(report)
 

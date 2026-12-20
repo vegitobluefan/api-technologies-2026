@@ -103,29 +103,36 @@ class Report:
         return stdout if valid else None
 
 
+def snapshot_matches(loader, enrichment):
+    """Сравниваем срезы одного успешного прохода, включая непустой набор компаний."""
+    try:
+        marker = datetime.fromisoformat(loader["last_sync_at"])
+        built = datetime.fromisoformat(enrichment["last_sync_at"])
+        return (built >= marker and type(loader["companies"]) is int and loader["companies"] > 0
+                and enrichment["companies"] == loader["companies"])
+    except (KeyError, TypeError, ValueError):
+        return False
+
+
 def sync_and_wait(report, enrichment, timeout):
     sync = report.http("Loader sync", f"{address(PORTS['loader'])}/sync", method="POST",
                        timeout=timeout, validate=lambda body, _: bool(body.get("last_sync_at")))
     if sync is None:
-        return enrichment
+        return None, enrichment
     marker = sync["last_sync_at"]
     deadline = time.monotonic() + timeout
     while True:
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             report.record("FAIL", "Enrichment после sync", f"витрина не догнала {marker} за {timeout:g} с")
-            return enrichment
+            return sync, enrichment
         status = report.http("Enrichment после sync", f"{address(PORTS['enrichment'])}/status",
                              timeout=min(report.timeout, remaining))
         if status is None:
-            return enrichment
-        try:
-            caught_up = datetime.fromisoformat(status["last_sync_at"]) >= datetime.fromisoformat(marker)
-        except (KeyError, TypeError, ValueError):
-            caught_up = False
-        if status.get("ready") is True and caught_up:
+            return sync, enrichment
+        if status.get("ready") is True and snapshot_matches(sync, status):
             report.record("OK", "Витрина после sync", f"last_sync_at={status['last_sync_at']}")
-            return status
+            return sync, status
         time.sleep(max(0, min(2, deadline - time.monotonic())))
 
 
@@ -139,10 +146,13 @@ def check_data(report, args):
                       f"versions={loader.get('versions')} groups={loader.get('groups')}")
     if args.sync:
         if loader and loader.get("initial_done") is True and not loader.get("dry_run"):
-            enrichment = sync_and_wait(report, enrichment, args.sync_timeout)
+            loader, enrichment = sync_and_wait(report, enrichment, args.sync_timeout)
         else:
             report.record("FAIL", "Loader sync", "нужна завершённая первичная загрузка в PostgreSQL")
     if enrichment is not None:
+        report.expect("Полнота и свежесть витрины", snapshot_matches(loader, enrichment),
+                      f"Loader={(loader or {}).get('companies')} / {(loader or {}).get('last_sync_at')}, "
+                      f"Enrichment={enrichment.get('companies')} / {enrichment.get('last_sync_at')}")
         report.expect("Enrichment готов", enrichment.get("ready") is True and not enrichment.get("last_error"),
                       f"ready={enrichment.get('ready')} companies={enrichment.get('companies')} "
                       f"bank_clients={enrichment.get('bank_clients')} redis_keys={enrichment.get('redis_keys')}")
@@ -290,9 +300,11 @@ def main():
     logging.basicConfig(level=logging.DEBUG, handlers=[console, file], format="%(asctime)s %(levelname)s %(message)s")
 
     env_file = ROOT / ".env"
-    token = os.getenv("GATEWAY_TOKEN")
-    if token is None:
-        token = read_env(env_file).get("GATEWAY_TOKEN", "change-me") if env_file.exists() else "change-me"
+    config = read_env(env_file) if env_file.exists() else {}
+    token = os.getenv("GATEWAY_TOKEN", config.get("GATEWAY_TOKEN", "change-me"))
+    for service, default in PORTS.items():
+        key = service.upper().replace("-", "_") + "_HOST_PORT"
+        PORTS[service] = int(os.getenv(key) or config.get(key) or default)
     LOG.info("Локальная проверка | ИНН=%s | лог=%s", args.inn, args.log.resolve())
     report = Report(args.timeout, args.compose_timeout)
     for service, port in PORTS.items():

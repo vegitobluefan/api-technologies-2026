@@ -47,7 +47,7 @@ paths:
             X-Request-Id:
               $ref: '#/components/headers/X-Request-Id'
             X-Cache:
-              description: Результат поиска карточки в Redis.
+              description: HIT для актуальной карточки из Redis, MISS при чтении из PostgreSQL, в том числе без кэша.
               schema:
                 type: string
                 enum: [HIT, MISS]

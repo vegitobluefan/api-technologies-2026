@@ -14,8 +14,13 @@ services:
     depends_on:
       fixture: {condition: service_healthy}
   enrichment:
+    environment:
+      REDIS_ENABLED: ${REDIS_ENABLED:-false}
     depends_on:
       fixture: {condition: service_healthy}
+  client-info:
+    environment:
+      REDIS_ENABLED: ${REDIS_ENABLED:-false}
   ml-model:
     volumes:
       - ./models:/models:ro

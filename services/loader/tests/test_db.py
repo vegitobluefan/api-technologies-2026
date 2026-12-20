@@ -3,7 +3,7 @@ import json
 import os
 import unittest
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import patch
 from uuid import uuid4
@@ -61,6 +61,19 @@ class PgStoreTests(unittest.TestCase):
             self.assertEqual(conn.execute("SELECT group_name FROM company_groups").fetchone(),
                              ("Original group",))
         self.assertEqual(self.store.counts(), {"companies": 1, "versions": 1, "groups": 1})
+
+    def test_stale_report_and_missing_group_name_preserve_directory(self):
+        now = datetime.now(timezone.utc)
+        company = {"inn": "9980000001", "group_id": "g1"}
+        self.assertTrue(self.store.save(company, "Original", now))
+        self.assertFalse(self.store.save(company, "Renamed", now))
+        self.assertFalse(self.store.save(company, "Stale", now - timedelta(days=1)))
+        self.assertFalse(self.store.save(company, None, now))
+        self.assertFalse(self.store.save({**company, "group_id": "g2"}, "Stale", now - timedelta(days=1)))
+        with self.db.connect() as conn:
+            self.assertEqual(conn.execute("SELECT group_id, group_name FROM company_groups").fetchall(),
+                             [("g1", "Renamed")])
+        self.assertEqual(self.store.counts()["versions"], 1)
 
     def test_only_company_change_enqueues_one_event(self):
         now = datetime.now(timezone.utc)

@@ -40,13 +40,16 @@ if [[ -z "$PY" ]] || ! "$PY" -c 'import json' >/dev/null 2>&1; then
   exit 2
 fi
 export PYTHONUTF8=1
-OUT=demo-result.json
+OUT=${DEMO_OUTPUT:-demo-result.json}
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
 
 call() {
   echo ">>> GET $1" >&2
-  curl --fail-with-body -sS --max-time 10 -H "Authorization: Bearer $TOKEN" "$1" | tee /dev/stderr
+  local body
+  body=$(curl --fail-with-body -sS --max-time 10 -H "Authorization: Bearer $TOKEN" "$1")
+  printf '%s\n' "$body" >&2
+  printf '%s\n' "$body"
 }
 
 timed_card() {
@@ -58,7 +61,7 @@ timed_card() {
   printf '\nВремя ответа: %s с\n' "$(cat "$output.seconds")"
 }
 # jget FILE ВЫРАЖЕНИЕ: достать поле из JSON, например: jget a.json 'd["companies"]'
-jget() { "$PY" -c "import json,sys; d=json.load(open(sys.argv[1])); v=$2; print(json.dumps(v) if isinstance(v,(dict,list)) else ('' if v is None else v))" "$1"; }
+jget() { "$PY" -c "import json,sys; d=json.load(open(sys.argv[1])); v=$2; print(json.dumps(v) if isinstance(v,(dict,list)) else ('' if v is None else v))" "$1" | tr -d '\r'; }
 
 wait_initial_load() {   # ждём окончания первичной загрузки (до ~15 минут)
   for _ in $(seq 1 180); do
