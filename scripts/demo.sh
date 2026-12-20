@@ -127,9 +127,6 @@ CARD_INN=${DEMO_COMPANY_INN:-$HISTORY_INN}
 if [ -n "$CARD_INN" ]; then
   timed_card "$GW/v1/companies/$CARD_INN" "$TMP/card-first"
   timed_card "$GW/v1/companies/$CARD_INN" "$TMP/card-second"
-  if grep -Eiq '^X-Cache: *HIT([[:space:]]|$)' "$TMP/card-second.headers"; then
-    echo HIT > "$TMP/card.cache"
-  fi
 else
   echo "Для проверки карточки задай DEMO_COMPANY_INN"
 fi
@@ -184,17 +181,22 @@ echo "=== Итог -> $OUT"
 "$PY" - "$TMP" "$OUT" "$HISTORY_INN" "$ACCEPTANCE" <<'EOF'
 import json, os, sys
 from datetime import datetime
+from email.parser import BytesHeaderParser
 from pathlib import Path
 
 tmp, out, history_inn, acceptance = sys.argv[1:]
 load = lambda name: json.load(open(f"{tmp}/{name}"))
 loader, loader2, enrich, sync = load("loader.json"), load("loader2.json"), load("enrich.json"), load("sync.json")
 card_present = Path(tmp, "card-first.json").exists()
+if card_present:
+    headers = Path(tmp, "card-second.headers").read_bytes().partition(b"\n")[2]
+    second_cache = BytesHeaderParser().parsebytes(headers).get("X-Cache")
 card = {
     "body": load("card-second.json"),
     "responseSeconds": [float(Path(tmp, f"card-{attempt}.seconds").read_text())
                         for attempt in ("first", "second")],
-    "secondCacheHit": Path(tmp, "card.cache").exists(),
+    "secondCacheHit": second_cache == "HIT",
+    "secondCache": second_cache,
 } if card_present else None
 
 def first(d, *names):            # имена полей /status у Enrichment ещё могут поменяться
@@ -272,8 +274,11 @@ else:
 if card is None:
     problems.append("не проверена карточка компании")
 else:
-    if not card["secondCacheHit"]:
-        problems.append("второй запрос карточки должен вернуть X-Cache: HIT")
+    if not isinstance(enrich.get("redis_enabled"), bool):
+        problems.append("в /status отсутствует режим Redis")
+    expected_cache = "HIT" if enrich.get("redis_enabled") else "MISS"
+    if card["secondCache"] != expected_cache:
+        problems.append(f"второй запрос карточки должен вернуть X-Cache: {expected_cache}")
     if any(seconds >= 1 for seconds in card["responseSeconds"]):
         problems.append("оба запроса карточки должны отвечать быстрее 1 секунды")
     if load("card-first.json") != card["body"]:

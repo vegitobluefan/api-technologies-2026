@@ -20,6 +20,7 @@ def status():
     return {
         "companies": companies,
         "bank_clients": clients,
+        "redis_enabled": cache.REDIS_ENABLED,
         "redis_keys": cache.count_keys(),
         "data_as_of": (pipeline.state["data_as_of"] or as_of),
         "ready": bool(pipeline.state["built"]),

@@ -151,9 +151,12 @@ def check_data(report, args):
     report.http("История SCD2", history, validate=lambda body, _: body.get("inn") == history_inn
                 and isinstance(body.get("versions"), list) and len(body["versions"]) > 0
                 and body.get("versionsCount") == len(body["versions"]))
+    redis_enabled = (enrichment or {}).get("redis_enabled")
+    report.expect("Режим Redis", isinstance(redis_enabled, bool), f"redis_enabled={redis_enabled}")
+    return redis_enabled
 
 
-def check_api(report, args, token):
+def check_api(report, args, token, redis_enabled):
     gateway = f"{address(PORTS['gateway'])}/v1/companies"
     group_inn = args.group_inn or args.inn
     group = f"{group_inn}/group"
@@ -185,8 +188,9 @@ def check_api(report, args, token):
     report.http("Gateway неизвестный ИНН", f"{gateway}/0000000000", token=token, status=404,
                 validate=lambda body, _: body.get("code") == "COMPANY_NOT_FOUND")
     report.http("Gateway карточка", f"{gateway}/{args.inn}", token=token, validate=card)
+    expected_cache = "HIT" if redis_enabled else "MISS"
     report.http("Gateway повтор карточки", f"{gateway}/{args.inn}", token=token,
-                validate=lambda body, headers: card(body, headers) and headers.get("X-Cache") == "HIT")
+                validate=lambda body, headers: card(body, headers) and headers.get("X-Cache") == expected_cache)
     full = report.http("Gateway группа", f"{gateway}/{group}", token=token, validate=group_schema)
     filtered = report.http("Gateway группа только с клиентами банка", f"{gateway}/{group}?onlyBankClients=true",
                            token=token, validate=group_schema)
@@ -216,12 +220,13 @@ def wait_outbox(report, timeout):
         time.sleep(min(2, remaining))
 
 
-def check_infrastructure(report, outbox_timeout):
+def check_infrastructure(report, outbox_timeout, redis_enabled):
     report.compose("PostgreSQL схема и outbox", "postgres", "sh", "-ec",
                    "psql -X -v ON_ERROR_STOP=1 -U \"$POSTGRES_USER\" -d \"$POSTGRES_DB\" "
                    "-c 'SELECT count(*) AS snapshot_rows FROM company_snapshot' "
                    "-c 'SELECT count(*) AS pending_events FROM company_outbox WHERE published_at IS NULL'")
-    report.compose("Redis PING", "redis", "redis-cli", "ping", validate=lambda text: text == "PONG")
+    if redis_enabled:
+        report.compose("Redis PING", "redis", "redis-cli", "ping", validate=lambda text: text == "PONG")
     report.compose("Kafka топики", "kafka", "/opt/kafka/bin/kafka-topics.sh", "--bootstrap-server",
                    "kafka:9092", "--list", validate=lambda text: {"company.changes", "company.audit"}
                    <= set(text.splitlines()))
@@ -293,12 +298,12 @@ def main():
     for service, port in PORTS.items():
         report.http(f"{service} health", f"{address(port)}/health",
                     validate=lambda body, _: body.get("status") == "ok")
-    check_data(report, args)
-    check_api(report, args, token)
+    redis_enabled = check_data(report, args)
+    check_api(report, args, token, redis_enabled)
     if args.http_only:
         report.record("SKIP", "Инфраструктура", "режим --http-only")
     else:
-        check_infrastructure(report, args.outbox_timeout)
+        check_infrastructure(report, args.outbox_timeout, redis_enabled)
     if args.monitoring:
         check_monitoring(report)
     LOG.info("Итог | OK=%d FAIL=%d SKIP=%d", report.counts["OK"], report.counts["FAIL"], report.counts["SKIP"])

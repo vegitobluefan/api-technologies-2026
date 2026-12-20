@@ -31,6 +31,7 @@ services:
       retries: 10
 
   redis:
+    profiles: [redis]
     image: redis:7-alpine
     command: ["redis-server", "--appendonly", "yes"]
     volumes: [redisdata:/data]
@@ -64,7 +65,6 @@ services:
     ports: ["127.0.0.1:${ENRICHMENT_HOST_PORT:-8001}:8001"]
     depends_on:
       postgres: { condition: service_healthy }
-      redis: { condition: service_healthy }
     healthcheck:
       <<: *health
       test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://localhost:8001/health')"]
@@ -98,7 +98,6 @@ services:
     ports: ["127.0.0.1:${CLIENT_INFO_HOST_PORT:-8004}:8004"]
     depends_on:
       postgres: { condition: service_healthy }
-      redis: { condition: service_healthy }
     healthcheck:
       <<: *health
       test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://localhost:8004/health')"]

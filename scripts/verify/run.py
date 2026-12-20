@@ -31,7 +31,7 @@ PORTS = {service: int(CONFIG[key]) for service, key in {
 DOCKER_ENV = {key: value for key, value in os.environ.items()
               if not key.upper().startswith("COMPOSE_") and key.upper() not in CONFIG}
 DOCKER_ENV.update(CONFIG)
-DOCKER = ["docker", "compose", "-p", PROJECT, "--env-file", str(ENV_FILE),
+DOCKER = ["docker", "compose", "-p", PROJECT, "--env-file", str(ENV_FILE), "--profile", "redis",
           "-f", "docker-compose.yml", "-f", str(VERIFY / "compose.fixture.yml")]
 HTTP = build_opener(ProxyHandler({}))
 TOKEN = CONFIG["GATEWAY_TOKEN"]
@@ -179,6 +179,7 @@ def up():
 def app_test_env(db="integration"):
     return {**os.environ, "PYTHONUTF8": "1", "PYTHONDONTWRITEBYTECODE": "1",
             "DATABASE_URL": f"postgresql://verify:verify@127.0.0.1:{PORTS['postgres']}/{db}",
+            "REDIS_ENABLED": CONFIG["REDIS_ENABLED"],
             "REDIS_URL": f"redis://127.0.0.1:{PORTS['redis']}/1",
             "ABS_URL": f"http://127.0.0.1:{PORTS['fixture']}/abs", "TEAM_API_KEY": "verify"}
 

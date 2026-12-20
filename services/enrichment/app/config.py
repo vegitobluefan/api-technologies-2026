@@ -2,7 +2,6 @@ from pydantic_settings import BaseSettings
 
 class Settings(BaseSettings):
     database_url: str
-    redis_url: str
     abs_url: str
     team_api_key: str
     mock_scenario: str = ""

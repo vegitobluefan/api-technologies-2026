@@ -68,12 +68,17 @@ class ClientInfoGatewayTests(unittest.IsolatedAsyncioTestCase):
 
         self.cache.set.side_effect = set_card
 
-    async def test_card_cache_miss_then_hit_through_gateway(self):
+    async def test_card_cache_behavior_through_gateway(self):
         with self.assertLogs("uvicorn.error.platform", level="INFO") as access:
             first = await self.client.get(PATH, headers=HEADERS)
         second = await self.client.get(PATH, headers=HEADERS)
         self.assertEqual((first.status_code, second.status_code), (200, 200))
-        self.assertEqual((first.headers["X-Cache"], second.headers["X-Cache"]), ("MISS", "HIT"))
+        cache_enabled = repository.REDIS_ENABLED
+        expected_second = "HIT" if cache_enabled else "MISS"
+        self.assertEqual((first.headers["X-Cache"], second.headers["X-Cache"]), ("MISS", expected_second))
+        if not cache_enabled:
+            self.cache.get.assert_not_called()
+            self.cache.set.assert_not_called()
         self.assertEqual(first.json(), second.json())
         self.assertEqual(first.json()["inn"], INN)
         self.assertEqual(second.headers["X-Request-Id"], "card-test")
@@ -83,9 +88,11 @@ class ClientInfoGatewayTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.connect.call_count, 2)
         self.assertEqual([call.args[0] for call in self.query.call_args_list], [
             "SELECT * FROM company_snapshot WHERE inn = %s",
-            "SELECT data_as_of FROM company_snapshot WHERE inn = %s",
+            ("SELECT data_as_of FROM company_snapshot WHERE inn = %s" if cache_enabled
+             else "SELECT * FROM company_snapshot WHERE inn = %s"),
         ])
 
+    @patch.object(repository, "REDIS_ENABLED", True)
     async def test_redis_failure_uses_postgresql(self):
         self.cache.get.side_effect = RedisConnectionError("offline")
         self.cache.set.side_effect = RedisConnectionError("offline")
@@ -94,6 +101,7 @@ class ClientInfoGatewayTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(response.json()["inn"], INN)
         self.connect.assert_called_once()
 
+    @patch.object(repository, "REDIS_ENABLED", True)
     async def test_snapshot_change_rejects_old_cache_entry(self):
         first = await self.client.get(PATH, headers=HEADERS)
         self.assertEqual(first.status_code, 200)
