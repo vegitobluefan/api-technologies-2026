@@ -26,8 +26,8 @@
 
 1. `Loader` авторизуется в СПАРК, получает список компаний, по каждой берёт краткий отчёт и данные о группе. Результат передаёт в модуль SCD2.
 2. `SCD2` пишет версии компаний в таблицу `company_versions`. Новая версия появляется только если у компании реально изменились атрибуты. Старая версия при этом закрывается.
-3. Когда первичная загрузка закончена, `Enrichment` спрашивает у АБС, какие компании клиенты банка, собирает таблицу `company_snapshot` (актуальный срез) и кладёт готовые карточки в Redis.
-4. `Client Info` отдаёт карточку компании. Сначала смотрит в Redis, при промахе читает `company_snapshot` и кладёт результат в Redis.
+3. Когда первичная загрузка закончена, `Enrichment` спрашивает у АБС, какие компании клиенты банка, собирает таблицу `company_snapshot` (актуальный срез) и при включённом кэше кладёт готовые карточки в Redis.
+4. `Client Info` отдаёт карточку компании. По умолчанию читает `company_snapshot`. При включённом кэше сначала смотрит в Redis, при промахе читает `company_snapshot` и кладёт результат в Redis.
 5. `Group Companies` и `Scoring` читают `company_snapshot`.
 6. `Scoring` собирает признаки для модели и вызывает `ML Model` по gRPC.
 7. `Gateway` принимает запросы от CRM и АБС, проверяет Bearer-токен и передаёт запрос в нужный сервис.
@@ -110,7 +110,7 @@ python scripts/dev.py test                # юнит-тесты без Docker
 1. Поднять базы:
 
    ```sh
-   docker compose up -d postgres redis
+   docker compose up -d postgres
    ```
 
 2. Залить тестовые данные в срез:
@@ -247,7 +247,7 @@ curl -X POST localhost:8003/sync
 
 Хранилище это Postgres. В таблице `company_versions` лежит вся история компании. Каждая запись это версия с интервалом действия (`valid_from`, `valid_to`) и флагом `is_current`. У компании в каждый момент ровно одна текущая версия, это гарантирует частичный уникальный индекс `ux_company_current`.
 
-Enrichment берёт текущие версии, добавляет к ним название группы и признак клиента банка и записывает результат в `company_snapshot`. Готовые карточки он ещё кладёт в Redis. Все читающие сервисы работают только с `company_snapshot` и Redis, а не с историей.
+Enrichment берёт текущие версии, добавляет к ним название группы и признак клиента банка и записывает результат в `company_snapshot`. Публикация карточек в Redis опциональна и по умолчанию отключена. Все читающие сервисы работают только с `company_snapshot` и Redis, а не с историей.
 
 ### Что уже есть
 
@@ -297,7 +297,7 @@ Enrichment берёт текущие версии, добавляет к ним 
 
    Один запрос `INSERT ... SELECT ... ON CONFLICT (inn) DO UPDATE` собирает `company_snapshot` из текущих версий, `company_groups` и `bank_clients`. Поле `data_as_of` заполняем временем сборки среза. Это решение запиши в `docs/CONTRACTS.md`.
 
-3. Redis.
+3. Опциональный Redis (`REDIS_ENABLED=true`, профиль Compose `redis`).
 
    Для каждой компании кладём ключ `company:{inn}` со значением `platform_common.mapping.to_company_info(row)` в виде JSON и TTL из `CACHE_TTL_SECONDS` (через pipeline). Если Redis недоступен, пишем в лог и продолжаем работу.
 
@@ -318,7 +318,7 @@ docker compose exec postgres psql -U spark -d spark -c "SELECT count(*) FROM com
 
 Ожидаем 1000 и 451. Те же числа должен отдавать `GET localhost:8001/status`.
 
-В Redis:
+При включённом Redis:
 
 ```sh
 docker compose exec redis redis-cli DBSIZE
@@ -347,7 +347,7 @@ docker compose exec redis redis-cli TTL company:ИНН
 
 Gateway единственная точка входа для CRM и АБС. Он проверяет Bearer-токен и ИНН, передаёт запрос в нужный сервис с тем же `X-Request-Id` и возвращает ответ. Если нижний сервис упал или молчит, Gateway сам отвечает ошибкой в едином формате.
 
-Client Info отдаёт карточку компании по ИНН и делает это быстро за счёт Redis.
+Client Info отдаёт карточку компании по ИНН из `company_snapshot`. По умолчанию Redis отключён, оба запроса возвращают `X-Cache: MISS`.
 
 ### Что уже есть
 
@@ -363,6 +363,8 @@ Gateway работает как прокси:
 ### Что нужно реализовать: Client Info
 
 В `services/client-info/app/repository.py` функция `get_company_info(inn)`:
+
+При включённом кэше работают следующие правила.
 
 1. Читаем из Redis ключ `company:{inn}`. Значение уже лежит в формате `CompanyInfo`, его просто возвращаем.
 2. Если ключа нет, читаем строку из `company_snapshot` по `inn`, превращаем её через `platform_common.mapping.to_company_info`, кладём в Redis с TTL (`CACHE_TTL_SECONDS`) и возвращаем.

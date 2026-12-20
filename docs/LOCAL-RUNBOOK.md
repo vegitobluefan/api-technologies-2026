@@ -11,7 +11,7 @@ flowchart LR
     PG --> E[Enrichment]
     E -->|REST lookup| ABS[АБС]
     E -->|Витрина| PG
-    E -->|Карточки| R[(Redis)]
+    E -->|Карточки| R[(Redis, опционально)]
     U[Клиент] --> G[Gateway]
     G --> C[Client Info]
     G --> GC[Group Companies]
@@ -30,9 +30,9 @@ flowchart LR
 | Сервис | Порт на хосте | Что делает | Точка входа |
 | --- | --- | --- | --- |
 | Loader | `127.0.0.1:8003` | Авторизуется в СПАРК, загружает список и отчёты, пишет историю и курсор в PostgreSQL. | [main.py](../services/loader/app/main.py) |
-| Enrichment | `8001` | Проверяет ИНН в АБС, пересобирает витрину и прогревает Redis. Отдаёт историю компании. | [pipeline.py](../services/enrichment/app/pipeline.py) |
+| Enrichment | `8001` | Проверяет ИНН в АБС, пересобирает витрину и при включённом кэше прогревает Redis. Отдаёт историю компании. | [pipeline.py](../services/enrichment/app/pipeline.py) |
 | Gateway | `8000` | Валидирует ИНН юрлица из 10 цифр и Bearer-токен. Маршрутизирует три REST-запроса, передаёт `X-Request-Id` и `X-Cache`. | [main.py](../services/gateway/app/main.py) |
-| Client Info | `8004` | Читает `company:{inn}` из Redis. При промахе или сбое Redis читает `company_snapshot` и пытается заполнить кэш. | [repository.py](../services/client-info/app/repository.py) |
+| Client Info | `8004` | По умолчанию читает `company_snapshot`. При включённом кэше проверяет `company:{inn}` в Redis. При промахе или сбое Redis читает `company_snapshot` и пытается заполнить кэш. | [repository.py](../services/client-info/app/repository.py) |
 | Group Companies | `8005` | Возвращает участников группы, включая запрошенную компанию. `onlyBankClients=true` фильтрует участников и меняет `totalMembers`. Компания без группы получает пустой список. | [main.py](../services/group-companies/app/main.py) |
 | Scoring | `8002` | Читает компанию и группу из витрины, считает признаки, вызывает `Predict`. Отдаёт `probability`, `modelVersion`, `scoredAt` и `dataAsOf`. | [main.py](../services/scoring/app/main.py) |
 | ML Model | `50051` | Загружает `.dill`, строит DataFrame в порядке признаков из `meta.features` и возвращает вероятность класса 1. gRPC-методы `GetInfo` и `Predict`. | [server.py](../services/ml-model/app/server.py) |
@@ -137,7 +137,7 @@ curl.exe -i -H "Authorization: Bearer $token" "$api/v1/companies/abc"
 curl.exe -i -H "Authorization: Bearer $token" "$api/v1/companies/0000000000"
 ```
 
-Ожидай `200` для существующей компании, `X-Cache: HIT` при повторном чтении карточки, в отфильтрованной группе — только `isBankClient=true`. Без токена ожидай `401`, с неверным форматом ИНН — `400`, с отсутствующим ИНН — `404 COMPANY_NOT_FOUND`. Ошибки Gateway имеют поля `code`, `message`, `traceId` и иногда `details`. Недоступность нижестоящего сервиса даёт `503`, таймаут — `504`. По умолчанию `UPSTREAM_TIMEOUT_SEC=0.9` у Gateway и `ML_TIMEOUT_SEC=0.6` у Scoring. Для прямой проверки GET-запросы с теми же путями доступны на портах 8004, 8005 и 8002 соответственно. [REST-контракты](../contracts) · [Соглашения сервисов](CONTRACTS.md)
+Ожидай `200` для существующей компании, `X-Cache: MISS` без Redis и `X-Cache: HIT` при повторном чтении с включённым кэшем, в отфильтрованной группе — только `isBankClient=true`. Без токена ожидай `401`, с неверным форматом ИНН — `400`, с отсутствующим ИНН — `404 COMPANY_NOT_FOUND`. Ошибки Gateway имеют поля `code`, `message`, `traceId` и иногда `details`. Недоступность нижестоящего сервиса даёт `503`, таймаут — `504`. По умолчанию `UPSTREAM_TIMEOUT_SEC=0.9` у Gateway и `ML_TIMEOUT_SEC=0.6` у Scoring. Для прямой проверки GET-запросы с теми же путями доступны на портах 8004, 8005 и 8002 соответственно. [REST-контракты](../contracts) · [Соглашения сервисов](CONTRACTS.md)
 
 Проверка gRPC из контейнера Scoring использует сгенерированный клиент и адрес из его окружения:
 

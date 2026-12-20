@@ -30,6 +30,14 @@ def _co(i, **over):
     return d
 
 
+def test_disabled_cache_skips_redis_and_snapshot_scan(monkeypatch):
+    monkeypatch.setattr(cache, "REDIS_ENABLED", False)
+    monkeypatch.setattr(cache.redis.Redis, "from_url", lambda *a, **kw: pytest.fail("Redis disabled"))
+    assert cache.get_redis() is None
+    assert cache.publish_cards(None) == 0
+    assert cache.count_keys() is None
+
+
 @pytest.fixture()
 def db(monkeypatch):
     try:
